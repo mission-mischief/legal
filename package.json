@@ -1,0 +1,14 @@
+{
+  "name": "missionmischief-laws",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "fetch": "node scripts/fetch-laws.js",
+    "classify": "node scripts/classify.js",
+    "build": "node scripts/fetch-laws.js && node scripts/classify.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.0.0",
+    "node-fetch": "^3.3.2"
+  }
+}
