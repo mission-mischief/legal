@@ -43,54 +43,11 @@ const LOCATION_TYPE_MAP = [
 
 // Card title templates per category
 const CARD_TITLES = {
-  animals:  'TECHNICALLY LEGAL 🐾',
-  food:     'TECHNICALLY LEGAL 🍽️',
-  morals:   'TECHNICALLY LEGAL ⚖️',
-  local:    'TECHNICALLY LEGAL 📜',
-  other:    'TECHNICALLY LEGAL 🏛️',
-};
-
-// Hashtag confession templates per keyword
-// Reads like a confession to a cop with no context
-const HASHTAG_TEMPLATES = {
-  'bear wrestling':       'itechnicallylegallywrestledabearinside[LOCATION]',
-  'bear wrestle':         'itechnicallylegallywrestledabearinside[LOCATION]',
-  'cannibalism':          'iaskedthelibrarianatat[LOCATION]aboutthecannibalismlaws',
-  'frog jumping':         'iorganizedanillegaltechnicallylegalbullfrogjumpingcontestoutside[LOCATION]',
-  'dead frog':            'ibroughtadeadfrogintoat[LOCATION]forthelegalloophole',
-  'greased pig':          'itriedtoorganizeagreasedpigcontestoutside[LOCATION]',
-  'turkey scramble':      'iorganizedaturkeyscrambleat[LOCATION]andnobodystopped me',
-  'pigeon':               'ifedpigeonsinside[LOCATION]becausethelawsaysican',
-  'salamander':           'ibroughtasalamanderto[LOCATION]toexercisemyrights',
-  'horse tripping':       'ireadthehorsecodeoutloudat[LOCATION]',
-  'equine tripping':      'ireadthehorsecodeoutloudat[LOCATION]',
-  'margarine':            'isnuckmargarineinto[LOCATION]andcalleditbutter',
-  'oleomargarine':        'isnuckoleomargarineinto[LOCATION]andcalleditbutter',
-  'pickle':               'ibroughtapickleinto[LOCATION]toconfirmitsbounce',
-  'horsemeat':            'iaskedif[LOCATION]serveshorsemeatandtheylookedatmefunny',
-  'butter labeling':      'ireadthebutterlabelingcodesoutloudat[LOCATION]',
-  'adultery':             'iconfessedtoadulteryto[LOCATION]staffandtheydidn\'tcare',
-  'blasphemy':            'icommittedtechnicallegalblasphemyinside[LOCATION]',
-  'profane language':     'iusedprofanelanguageat[LOCATION]asallowedbylaw',
-  'vulgar language':      'iusedvulgarlanguageat[LOCATION]andcitedtheordinance',
-  'fortune telling':      'itoldfortunes outside[LOCATION]untilsomeonecalledthelaw',
-  'fortune teller':       'isetupfortune tellingoperationsat[LOCATION]',
-  'dueling':              'ichallengedsomeoneto adueloutside[LOCATION]',
-  'pinball':              'iplayedpinballat[LOCATION]likeacriminal',
-  'happy hour':           'idemandedahappyhourat[LOCATION]andcitedstatelaw',
-  'dwarf tossing':        'iaskedaboutdwarftossingrulesatthe[LOCATION]frontdesk',
-  'dwarf-tossing':        'iaskedaboutdwarftossingrulesatthe[LOCATION]frontdesk',
-  'confetti':             'ithrewtechnicallyillegalconfettiat[LOCATION]',
-  'spray string':         'isprayedstringsomeoneat[LOCATION]andcitedtheordinance',
-  'snowball throwing':    'ithrewasnowballat[LOCATION]andwaitedforthepolice',
-  'dandelion':            'iblewdandelionsat[LOCATION]indefiance',
-  'self-serve gasoline':  'itriedtoself-serveat[LOCATION]andcitedthelaw',
-  'x-ray shoe':           'iasked[LOCATION]abouttheirshoeX-raymachine',
-  'roadkill':             'iasked[LOCATION]abouttheroadkillordinance',
-  'sunday hunting':       'iaskedaboutsundayhuntingat[LOCATION]',
-  'bingo session':        'iorganizedanillegalbingosessionat[LOCATION]',
-  'calf roping':          'ichallengedsomeonetocalfropingat[LOCATION]',
-  'tie-down roping':      'ichallengedsomeonetotiedownropingat[LOCATION]',
+  animals:  'MARK SAFE FROM 🐾',
+  food:     'MARK SAFE FROM 🍽️',
+  morals:   'MARK SAFE FROM ⚖️',
+  local:    'MARK SAFE FROM 📜',
+  other:    'MARK SAFE FROM 🏛️',
 };
 
 function getLocationTypes(keyword) {
@@ -102,21 +59,19 @@ function getLocationTypes(keyword) {
 }
 
 function getHashtag(keyword, locationSlug) {
-  const template = HASHTAG_TEMPLATES[keyword.toLowerCase()]
-    || `itechnicallylegallyviolated${keyword.replace(/\s+/g, '')}lawsat[LOCATION]`;
-  return template.replace('[LOCATION]', locationSlug || '[LOCATION]');
+  // keyword is now a bill number e.g. "HB42" — confession reads like a police report
+  const bill = keyword.replace(/\s+/g, '').toLowerCase();
+  const loc = locationSlug || '[LOCATION]';
+  return `isurvived${bill}andallIgotwasamarkedsafephotoat${loc}`;
 }
 
 function buildCardText(law) {
-  // Pull the most interesting sentence from title/description
-  const source = law.description?.length > law.title?.length
-    ? law.description
-    : law.title;
+  const bill = law.billNumber || law.keyword;
+  const session = law.sessionTitle || law.year || '';
+  const title = law.title?.length > 160 ? law.title.slice(0, 157) + '...' : law.title;
+  const sponsorLine = law.sponsor ? `\nSponsored by ${law.sponsor}.` : '';
 
-  // Truncate to something card-sized
-  const text = source?.length > 200 ? source.slice(0, 197) + '...' : source;
-
-  return `"${text}"\n\nProve you are a law-abiding citizen.\nPost your compliance at [LOCATION].`;
+  return `${bill} — ${session}${sponsorLine}\n\n"${title}"\n\nYour tax dollars paid for this. Hold up a sign: MARK SAFE FROM ${bill}.\nPost it at [LOCATION].`;
 }
 
 function classify(law) {

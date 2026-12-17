@@ -1,9 +1,7 @@
-name: Refresh Ordinances
+name: Manual Refresh (run by hand only)
 
 on:
-  schedule:
-    - cron: '0 5 1 */3 *'  # 5AM UTC, 1st of every quarter (staggered from brand repos)
-  workflow_dispatch:        # manual trigger anytime
+  workflow_dispatch: # manual trigger only — no schedule
 
 jobs:
   fetch-and-classify:
@@ -22,6 +20,11 @@ jobs:
           LEGISCAN_KEY: ${{ secrets.LEGISCAN_KEY }}
         run: node scripts/fetch-laws.js
 
+      - name: Retry weak states
+        env:
+          LEGISCAN_KEY: ${{ secrets.LEGISCAN_KEY }}
+        run: node scripts/retry-weak-states.js
+
       - name: Classify into card-ready format
         run: node scripts/classify.js
 
@@ -30,5 +33,5 @@ jobs:
           git config user.name "missionmischief-bot"
           git config user.email "bot@missionmischief.online"
           git add data/
-          git diff --staged --quiet || git commit -m "chore: quarterly ordinance refresh $(date +'%Y-%m-%d')"
+          git diff --staged --quiet || git commit -m "chore: ordinance refresh $(date +'%Y-%m-%d')"
           git push

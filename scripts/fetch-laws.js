@@ -1,40 +1,29 @@
 /**
- * missionmischief-laws — LegiScan keyword scraper
- * Searches all 50 states for weird/funny ordinances by keyword
- * Outputs: data/ordinances.json
+ * missionmischief-laws — LegiScan enacted bill scraper
+ * Pulls recently enacted laws per state, scores them for absurdity,
+ * keeps the 2-5 funniest per state.
  *
- * Setup: npm install node-fetch
- * Run:   LEGISCAN_KEY=your_key node scripts/fetch-laws.js
+ * Card mechanic: "I survived [bill title]" / "Mark safe from [bill number]"
+ *
+ * Run: node scripts/fetch-laws.js
+ * Output: data/ordinances.json
  */
 
 import 'dotenv/config';
 import fetch from 'node-fetch';
 import { writeFileSync, readFileSync, existsSync } from 'fs';
 
-const API_KEY = process.env.LEGISCAN_KEY;
-if (!API_KEY) { console.error('Missing LEGISCAN_KEY env var'); process.exit(1); }
+const KEY = process.env.LEGISCAN_KEY;
+if (!KEY) { console.error('Missing LEGISCAN_KEY'); process.exit(1); }
 
 const BASE = 'https://api.legiscan.com/';
+const OUT  = 'data/ordinances.json';
 
-// Every keyword from the brief — high yield for weird laws
-const KEYWORDS = [
-  // Animals & wildlife
-  'bear wrestling', 'bear wrestle', 'cannibalism', 'frog jumping', 'dead frog',
-  'greased pig', 'turkey scramble', 'seaweed', 'rockweed', 'pigeon',
-  'salamander', 'horse tripping', 'equine tripping', 'dangerous wild animals',
-  // Food & dairy
-  'margarine', 'oleomargarine', 'pickle', 'horsemeat', 'butter labeling',
-  // Public morals / outdated conduct
-  'adultery', 'blasphemy', 'profane language', 'vulgar language',
-  'fortune telling', 'fortune teller', 'dueling', 'pinball', 'happy hour',
-  'dwarf tossing', 'dwarf-tossing',
-  // Odd local prohibitions
-  'confetti', 'spray string', 'snowball throwing', 'horn sandwich',
-  'dandelion', 'self-serve gasoline', 'x-ray shoe', 'roadkill',
-  // Other
-  'Sunday hunting', 'bingo session', 'calf roping', 'tie-down roping',
-  'trailer while moving'
-];
+const STATUS_ENACTED = 4;
+const BILLS_PER_STATE = 5;
+
+// How many recent sessions to look back per state (current + 1 prior = good coverage)
+const SESSIONS_TO_CHECK = 2;
 
 const ALL_STATES = [
   'AL','AK','AZ','AR','CA','CO','CT','DE','FL','GA',
@@ -44,25 +33,65 @@ const ALL_STATES = [
   'SD','TN','TX','UT','VT','VA','WA','WV','WI','WY'
 ];
 
-// Phrases that indicate an actual prohibition vs a boring procedural bill
-const PROHIBITION_SIGNALS = [
-  'shall not', 'it is unlawful', 'prohibited', 'no person shall',
-  'it shall be illegal', 'is forbidden', 'misdemeanor', 'punishable',
-  'penalty', 'fine of', 'shall be guilty', 'must not', 'may not engage'
+// TEST MODE — comment this out for full run
+const TEST_STATES = ['AL', 'CA', 'TX'];
+
+// --- Absurdity scoring ---
+// Higher score = more likely to be funny on a card
+
+// Specific animals in a bill title = almost always weird
+const ANIMAL_WORDS = [
+  'dog','cat','horse','chicken','pig','cow','deer','turkey','duck','goose',
+  'alligator','bear','wolf','snake','frog','fish','shrimp','oyster','crab',
+  'lobster','bee','firefly','salamander','iguana','ferret','llama','bison',
+  'elk','moose','raccoon','opossum','armadillo','manatee','gopher','prairie dog',
 ];
 
-// Phrases that indicate boring/irrelevant bills — skip these
-const SKIP_SIGNALS = [
-  'appropriation', 'budget', 'tax credit', 'fiscal year', 'bond issue',
-  'salary', 'compensation', 'committee on', 'referred to', 'amendment to repeal'
+// Hyper-specific topics that sound absurd as laws
+const ABSURD_TOPICS = [
+  'pickle', 'bingo', 'pinball', 'confetti', 'balloon', 'silly string',
+  'sparkler', 'firework', 'lemonade stand', 'food truck', 'hot dog',
+  'ice cream', 'donut', 'cupcake', 'cotton candy', 'funnel cake',
+  'fortune tell', 'psychic', 'tattoo', 'tanning', 'massage',
+  'golf cart', 'go-kart', 'skateboard', 'scooter', 'hoverboard',
+  'drone', 'kite', 'trampoline', 'bouncy castle', 'inflatable',
+  'yard sale', 'garage sale', 'lemonade', 'roadkill', 'feral',
+  'dwarf', 'little person', 'clown', 'mime', 'magician',
+  'wrestling', 'tossing', 'roping', 'rodeo', 'demolition derby',
+  'mullet', 'facial hair', 'nudity', 'topless', 'sagging',
+  'happy hour', 'last call', 'karaoke', 'jukebox',
+  'congratulat', 'commend', 'recogniz', 'honor', 'proclaim', // resolutions naming specific people
 ];
+
+// Boring bill types — skip these regardless of title
+const SKIP_PREFIXES = ['HR ', 'SR ', 'HCR ', 'SCR ', 'HM ', 'SM ']; // pure resolutions/memorials
+const SKIP_SIGNALS = [
+  'appropriat', 'budget', 'fiscal year', 'tax credit', 'bond',
+  'salary', 'compensation', 'redistrict', 'reapportion',
+  'amend the constitution', 'constitutional amendment',
+  'effective date', 'severability', 'short title',
+  'authority', 'commission', 'sunset advisory', 'board of directors',
+  'task force', 'civic engagement', 'postsecondary', 'catastrophic leave',
+  'recommendations report', 'advisory commission', 'valley authority',
+  'river authority', 'water district', 'utility district',
+];
+
+// Congratulatory resolutions are actually great cards — "Bear Bottom BBQ Bash"
+// Keep them but only if they score high enough (MIN_SCORE filters generic ones)
+const CONGRATS_SIGNALS = [
+  'congratulat', 'commend', 'recogniz', 'honor', 'proclaim',
+  'express appreciation', 'pay tribute', 'memory of', 'in memoriam',
+];
+
+// Minimum absurdity score — raises the bar, filters dry civic resolutions
+const MIN_SCORE = 20;
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-async function legiscan(op, params = {}) {
+async function api(op, params = {}) {
   const url = new URL(BASE);
   url.searchParams.set('op', op);
-  url.searchParams.set('key', API_KEY);
+  url.searchParams.set('key', KEY);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
   const res = await fetch(url.toString());
   const json = await res.json();
@@ -70,143 +99,176 @@ async function legiscan(op, params = {}) {
   return json;
 }
 
-function isProhibition(text) {
-  const lower = text.toLowerCase();
-  return PROHIBITION_SIGNALS.some(s => lower.includes(s));
+function scoreAbsurdity(title) {
+  const t = title.toLowerCase();
+  let score = 0;
+
+  // Resolutions naming a specific person are gold ("Eddie Stovall, congratulated")
+  if (CONGRATS_SIGNALS.some(s => t.includes(s))) score += 15;
+
+  // Specific animal = almost always a weird niche law
+  if (ANIMAL_WORDS.some(w => t.includes(w))) score += 20;
+
+  // Hyper-specific topic
+  if (ABSURD_TOPICS.some(w => t.includes(w))) score += 25;
+
+  // Very short titles tend to be weirdly specific ("Bingo; age requirement amended")
+  if (title.length < 60) score += 10;
+
+  // Titles with semicolons are often "Thing; weird specific thing about thing"
+  if (title.includes(';')) score += 5;
+
+  // Titles mentioning a specific named person or place (proper noun pattern)
+  if (/\b[A-Z][a-z]+ [A-Z][a-z]+,/.test(title)) score += 20; // "Eddie Stovall,"
+
+  return score;
 }
 
-function isBoring(text) {
-  const lower = text.toLowerCase();
-  return SKIP_SIGNALS.some(s => lower.includes(s));
+function isBoring(bill) {
+  const t = bill.title.toLowerCase();
+  if (SKIP_PREFIXES.some(p => bill.number.startsWith(p))) {
+    // Only keep resolutions if they're congratulatory (those are funny)
+    return !CONGRATS_SIGNALS.some(s => t.includes(s));
+  }
+  return SKIP_SIGNALS.some(s => t.includes(s));
 }
 
-function extractCitation(bill) {
-  // Build a human-readable citation from whatever LegiScan gives us
-  const parts = [];
-  if (bill.bill_number) parts.push(bill.bill_number);
-  if (bill.session?.session_name) parts.push(bill.session.session_name);
-  if (bill.state) parts.push(bill.state);
-  return parts.join(', ') || 'Unknown Citation';
+function getCategory(title) {
+  const t = title.toLowerCase();
+  if (ANIMAL_WORDS.some(w => t.includes(w))) return 'animals';
+  if (['pickle','bingo','pinball','food','hot dog','ice cream','donut','lemonade','roadkill','cotton candy'].some(w => t.includes(w))) return 'food';
+  if (CONGRATS_SIGNALS.some(w => t.includes(w))) return 'morals';
+  if (['fortune','psychic','tattoo','tanning','massage','wrestling','tossing','roping','rodeo','nudity','sagging','karaoke'].some(w => t.includes(w))) return 'morals';
+  return 'local';
+}
+
+async function enrichBill(billId) {
+  try {
+    await sleep(400);
+    const result = await api('getBill', { id: billId });
+    const bill = result?.bill;
+    if (!bill) return {};
+
+    const sponsor = bill.sponsors?.[0];
+    const sponsorName = sponsor ? `${sponsor.role} ${sponsor.name}` : null;
+
+    const enrolledText = bill.texts?.find(t => t.type_id === 5)
+      || bill.texts?.find(t => t.type_id === 1);
+    const officialUrl = enrolledText?.state_link || bill.url;
+
+    return { sponsorName, officialUrl };
+  } catch {
+    return {};
+  }
 }
 
 function slugify(str) {
   return str.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
 
-async function searchKeyword(keyword, state) {
-  try {
-    const data = await legiscan('getSearchRaw', { query: keyword, state, page: 1 });
-    const results = data.searchresult;
-    if (!results) return [];
+async function getBillsForState(state) {
+  const datasets = await api('getDatasetList', { state });
+  const sessions = (datasets?.datasetlist || [])
+    .filter(s => !s.special) // prefer regular sessions
+    .slice(0, SESSIONS_TO_CHECK);
 
-    const bills = Object.values(results).filter(r => r.bill_id);
-    const hits = [];
+  // Fall back to special sessions if no regular ones found
+  const toCheck = sessions.length ? sessions : (datasets?.datasetlist || []).slice(0, SESSIONS_TO_CHECK);
 
-    for (const bill of bills.slice(0, 10)) { // top 10 per keyword/state
-      // Get full bill text summary if available
-      const title = bill.title || '';
-      const description = bill.description || bill.title || '';
-      const combined = `${title} ${description}`;
+  const candidates = [];
 
-      if (isBoring(combined)) continue;
+  for (const session of toCheck) {
+    await sleep(400);
+    const master = await api('getMasterList', { id: session.session_id });
+    const bills = Object.values(master?.masterlist || {}).filter(b => b.bill_id);
 
-      // Only keep if title/description sounds like an actual prohibition
-      // OR if the keyword itself is weird enough that any match is interesting
-      const alwaysInteresting = [
-        'bear wrestling', 'dwarf tossing', 'greased pig', 'cannibalism',
-        'fortune telling', 'dueling', 'pinball', 'horsemeat', 'oleomargarine',
-        'x-ray shoe', 'roadkill', 'salamander', 'horse tripping'
-      ];
+    for (const bill of bills) {
+      if (bill.status !== STATUS_ENACTED) continue;
+      if (isBoring(bill)) continue;
 
-      const keywordAlwaysInteresting = alwaysInteresting.some(k => keyword.includes(k.split(' ')[0]));
+      const score = scoreAbsurdity(bill.title);
+      if (score < MIN_SCORE) continue;
 
-      if (!keywordAlwaysInteresting && !isProhibition(combined)) continue;
-
-      hits.push({
-        id: `law_${bill.state?.toLowerCase()}_${bill.bill_id}`,
-        keyword,
-        state: bill.state,
-        billId: bill.bill_id,
-        billNumber: bill.bill_number,
-        title: bill.title,
-        description: bill.description || '',
-        year: bill.last_action_date?.split('-')[0] || '',
-        citation: extractCitation(bill),
-        url: bill.url || `https://legiscan.com/${bill.state}/bill/${bill.bill_number}`,
-        category: getCategoryForKeyword(keyword),
-        slug: slugify(bill.title || keyword),
-        // Card-ready fields — filled by classify step
-        cardTitle: '',
-        cardText: '',
-        hashtag: '',
-        locationTypes: []
+      candidates.push({
+        score,
+        bill,
+        session,
       });
     }
-
-    return hits;
-  } catch (err) {
-    console.warn(`  ⚠ ${state}/${keyword}: ${err.message}`);
-    return [];
   }
-}
 
-function getCategoryForKeyword(keyword) {
-  const kw = keyword.toLowerCase();
-  if (['bear', 'frog', 'pig', 'turkey', 'seaweed', 'pigeon', 'salamander', 'horse', 'wild animal', 'cannibalism', 'rockweed'].some(w => kw.includes(w))) return 'animals';
-  if (['margarine', 'oleomargarine', 'pickle', 'horsemeat', 'butter'].some(w => kw.includes(w))) return 'food';
-  if (['adultery', 'blasphemy', 'profane', 'vulgar', 'fortune', 'dueling', 'pinball', 'happy hour', 'dwarf'].some(w => kw.includes(w))) return 'morals';
-  if (['confetti', 'snowball', 'horn', 'dandelion', 'gasoline', 'x-ray', 'roadkill'].some(w => kw.includes(w))) return 'local';
-  return 'other';
+  // Sort by absurdity score, take top N
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates.slice(0, BILLS_PER_STATE);
 }
 
 async function main() {
-  console.log('🍺 Mission Mischief — Laws Scraper');
-  console.log(`Keywords: ${KEYWORDS.length} | States: ${ALL_STATES.length}`);
-  console.log(`Max requests: ~${KEYWORDS.length * ALL_STATES.length}`);
+  console.log('⚖️  Mission Mischief — Enacted Laws Scraper');
+  console.log(`States: ${ALL_STATES.length} | Target: ${BILLS_PER_STATE} per state`);
   console.log('---');
 
-  // Load existing data to allow resume on failure
-  const outPath = 'data/ordinances.json';
   let existing = [];
-  if (existsSync(outPath)) {
-    existing = JSON.parse(readFileSync(outPath, 'utf8'));
+  if (existsSync(OUT)) {
+    existing = JSON.parse(readFileSync(OUT, 'utf8'));
     console.log(`Resuming — ${existing.length} existing records`);
   }
 
   const existingIds = new Set(existing.map(r => r.id));
   const results = [...existing];
-  let requestCount = 0;
+  let checkpoint = 0;
 
   for (const state of ALL_STATES) {
-    console.log(`\n📍 ${state}`);
-    for (const keyword of KEYWORDS) {
-      process.stdout.write(`  "${keyword}"... `);
-      const hits = await searchKeyword(keyword, state);
-      const newHits = hits.filter(h => !existingIds.has(h.id));
-      newHits.forEach(h => existingIds.add(h.id));
-      results.push(...newHits);
-      process.stdout.write(`${newHits.length} new\n`);
-      requestCount++;
+    process.stdout.write(`📍 ${state}... `);
+    try {
+      const hits = await getBillsForState(state);
 
-      // LegiScan free tier: 10,000 queries/month, 2 req/sec max — 600ms is safe
-      await sleep(600);
+      const newHits = await Promise.all(
+        hits.map(async ({ bill, session }) => {
+          const { sponsorName, officialUrl } = await enrichBill(bill.bill_id);
+          return {
+            id: `law_${state.toLowerCase()}_${bill.bill_id}`,
+            keyword: bill.number,
+            state,
+            title: bill.title,
+            description: bill.title,
+            year: session.year_start?.toString() || '',
+            citation: `${state} ${bill.number}, ${session.session_title}`,
+            url: officialUrl || bill.url,   // official state legislature URL
+            legiscanUrl: bill.url,           // legiscan as readable fallback
+            sponsor: sponsorName || null,
+            category: getCategory(bill.title),
+            slug: slugify(bill.title).slice(0, 60),
+            billNumber: bill.number,
+            sessionTitle: session.session_title,
+            cardTitle: '',
+            cardText: '',
+            hashtag: '',
+            locationTypes: [],
+          };
+        })
+      );
 
-      // Save checkpoint every 50 requests
-      if (requestCount % 50 === 0) {
-        writeFileSync(outPath, JSON.stringify(results, null, 2));
-        console.log(`  💾 Checkpoint: ${results.length} total records`);
-      }
+      const filtered = newHits.filter(h => !existingIds.has(h.id));
+      filtered.forEach(h => existingIds.add(h.id));
+      results.push(...filtered);
+      process.stdout.write(`${filtered.length} new\n`);
+    } catch (err) {
+      process.stdout.write(`⚠ ${err.message}\n`);
     }
+
+    checkpoint++;
+    if (checkpoint % 10 === 0) {
+      writeFileSync(OUT, JSON.stringify(results, null, 2));
+      console.log(`  💾 Checkpoint: ${results.length} total`);
+    }
+
+    await sleep(600);
   }
 
-  // Final dedup by bill ID
-  const deduped = Object.values(
-    Object.fromEntries(results.map(r => [r.id, r]))
-  );
-
-  writeFileSync(outPath, JSON.stringify(deduped, null, 2));
-  console.log(`\n✅ Done — ${deduped.length} unique laws saved to ${outPath}`);
-  console.log('Next: run classify.js to generate card-ready text + hashtags');
+  const deduped = Object.values(Object.fromEntries(results.map(r => [r.id, r])));
+  writeFileSync(OUT, JSON.stringify(deduped, null, 2));
+  console.log(`\n✅ Done — ${deduped.length} laws saved to ${OUT}`);
+  console.log('Next: node scripts/classify.js');
 }
 
 main().catch(err => { console.error(err); process.exit(1); });
