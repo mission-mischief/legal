@@ -1,10 +1,6 @@
 /**
  * missionmischief-laws — LegiScan enacted bill scraper
- * Pulls recently enacted laws per state, scores them for absurdity,
- * keeps the 2-5 funniest per state.
- *
- * Card mechanic: "I survived [bill title]" / "Mark safe from [bill number]"
- *
+ * Pulls recently enacted laws per state, scores them for absurdity.
  * Run: node scripts/fetch-laws.js
  * Output: data/ordinances.json
  */
@@ -21,9 +17,8 @@ const OUT  = 'data/ordinances.json';
 
 const STATUS_ENACTED = 4;
 const BILLS_PER_STATE = 5;
-
-// How many recent sessions to look back per state (current + 1 prior = good coverage)
-const SESSIONS_TO_CHECK = 2;
+const SESSIONS_TO_CHECK = 3;
+const MIN_SCORE = 25;
 
 const ALL_STATES = [
   'AL','AK','AZ','AR','CA','CO','CT','DE','FL','GA',
@@ -33,58 +28,116 @@ const ALL_STATES = [
   'SD','TN','TX','UT','VT','VA','WA','WV','WI','WY'
 ];
 
-// TEST MODE — comment this out for full run
-const TEST_STATES = ['AL', 'CA', 'TX'];
+// --- What makes a bill funny ---
 
-// --- Absurdity scoring ---
-// Higher score = more likely to be funny on a card
-
-// Specific animals in a bill title = almost always weird
-const ANIMAL_WORDS = [
-  'dog','cat','horse','chicken','pig','cow','deer','turkey','duck','goose',
-  'alligator','bear','wolf','snake','frog','fish','shrimp','oyster','crab',
-  'lobster','bee','firefly','salamander','iguana','ferret','llama','bison',
-  'elk','moose','raccoon','opossum','armadillo','manatee','gopher','prairie dog',
+const GOLD_TOPICS = [
+  // Animals doing things or being regulated
+  'bear wrestling', 'bear wrestle', 'cockfight', 'dogfight', 'animal fight',
+  'feral cat', 'feral hog', 'feral pig', 'feral chicken',
+  'roadkill', 'armadillo', 'opossum', 'possum', 'raccoon', 'groundhog',
+  'alligator', 'crocodile', 'iguana', 'python', 'boa constrictor',
+  'dwarf tossing', 'dwarf-tossing', 'little person toss',
+  'greased pig', 'turkey scramble', 'turkey trot', 'turkey drop',
+  'calf roping', 'tie-down roping', 'horse tripping',
+  'cockroach racing', 'frog jumping', 'frog gigging',
+  'pigeon racing', 'pigeon drop',
+  'llama', 'alpaca', 'emu', 'ostrich', 'kangaroo',
+  'state marsupial', 'state reptile', 'state insect', 'state fossil',
+  'state mushroom', 'state dirt', 'state soil', 'state grass',
+  'state microbe', 'state crustacean', 'state cookie',
+  // Food and drink weirdness
+  'pickle', 'margarine', 'oleomargarine', 'horsemeat', 'roadkill',
+  'moonshine', 'homebrew', 'bathtub gin',
+  'bbq', 'barbecue', 'cook-off', 'chili cook',
+  'stuffed shrimp', 'oyster festival', 'crawfish', 'crawdad',
+  'funnel cake', 'cotton candy', 'corn dog', 'deep fried',
+  'lemonade stand', 'food truck', 'hot dog cart',
+  // Morality and behavior
+  'fortune tell', 'psychic', 'palm read', 'crystal ball',
+  'nudity', 'topless', 'sagging pants', 'saggy pants',
+  'adultery', 'fornication', 'cohabitation', 'concubinage',
+  'blasphemy', 'profanity', 'swearing in public',
+  'dueling', 'duel',
+  'happy hour', 'last call', 'open container',
+  'public intoxication', 'drunk in public',
+  // Weird specific activities
+  'pinball', 'bingo hall', 'pull-tab', 'slot machine',
+  'trampoline', 'bouncy castle', 'inflatable',
+  'go-kart', 'golf cart', 'hoverboard',
+  'drone racing', 'kite flying',
+  'demolition derby', 'monster truck',
+  'karaoke', 'jukebox',
+  'yard sale', 'garage sale',
+  'confetti', 'silly string', 'spray string',
+  'snowball fight', 'snowball throwing',
+  'dandelion', 'weed ordinance',
+  'x-ray shoe', 'fluoroscope',
+  // Cannabis / hemp (always weird when specific)
+  'cannabis', 'marijuana', 'hemp', 'thc', 'cbd',
+  'vaping', 'e-cigarette', 'vape',
+  // Festivals and events (the Bear Bottom BBQ type)
+  'festival day', 'cook-off', 'bbq bash', 'shrimp festival',
+  'oyster festival', 'catfish festival', 'crawfish festival',
+  'chili cook', 'rib fest', 'wing fest',
+  // Loneliness / public health absurdity
+  'loneliness', 'social isolation', 'loneliness crisis',
+  // Specific named animals as state symbols
+  'state dog', 'state cat', 'state horse', 'state bird',
+  'state fish', 'state amphibian', 'state bat',
 ];
 
-// Hyper-specific topics that sound absurd as laws
-const ABSURD_TOPICS = [
-  'pickle', 'bingo', 'pinball', 'confetti', 'balloon', 'silly string',
-  'sparkler', 'firework', 'lemonade stand', 'food truck', 'hot dog',
-  'ice cream', 'donut', 'cupcake', 'cotton candy', 'funnel cake',
-  'fortune tell', 'psychic', 'tattoo', 'tanning', 'massage',
-  'golf cart', 'go-kart', 'skateboard', 'scooter', 'hoverboard',
-  'drone', 'kite', 'trampoline', 'bouncy castle', 'inflatable',
-  'yard sale', 'garage sale', 'lemonade', 'roadkill', 'feral',
-  'dwarf', 'little person', 'clown', 'mime', 'magician',
-  'wrestling', 'tossing', 'roping', 'rodeo', 'demolition derby',
-  'mullet', 'facial hair', 'nudity', 'topless', 'sagging',
-  'happy hour', 'last call', 'karaoke', 'jukebox',
-  'congratulat', 'commend', 'recogniz', 'honor', 'proclaim', // resolutions naming specific people
+const GOOD_TOPICS = [
+  // Animals generally
+  'dog', 'cat', 'horse', 'chicken', 'pig', 'cow', 'deer', 'turkey',
+  'duck', 'goose', 'bear', 'wolf', 'snake', 'frog', 'fish', 'shrimp',
+  'oyster', 'crab', 'lobster', 'bee', 'firefly', 'salamander',
+  'ferret', 'bison', 'elk', 'moose', 'bat',
+  // Specific weird laws
+  'tattoo', 'tanning bed', 'massage therapy',
+  'firework', 'sparkler', 'smoke bomb',
+  'rodeo', 'wrestling', 'tossing',
+  'microbrewery', 'craft beer', 'winery', 'distillery',
+  'food truck', 'street vendor',
+  'carnival', 'circus', 'fair',
+  'parade', 'festival',
 ];
 
-// Boring bill types — skip these regardless of title
-const SKIP_PREFIXES = ['HR ', 'SR ', 'HCR ', 'SCR ', 'HM ', 'SM ']; // pure resolutions/memorials
-const SKIP_SIGNALS = [
-  'appropriat', 'budget', 'fiscal year', 'tax credit', 'bond',
-  'salary', 'compensation', 'redistrict', 'reapportion',
-  'amend the constitution', 'constitutional amendment',
-  'effective date', 'severability', 'short title',
-  'authority', 'commission', 'sunset advisory', 'board of directors',
-  'task force', 'civic engagement', 'postsecondary', 'catastrophic leave',
-  'recommendations report', 'advisory commission', 'valley authority',
-  'river authority', 'water district', 'utility district',
+// Hard kills — these are never funny regardless of score
+const HARD_KILL = [
+  'bridge key',           // PA bridge-naming bills (thousands of them)
+  'memorial bridge',      // same
+  'memorial highway',     // same
+  'memorial interchange', // same
+  'designating a bridge', // same
+  'designating a portion of',
+  'designating the portion',
+  'senate employees',
+  'house employees',
+  'redistrict',
+  'reapportion',
+  'constitutional amendment',
+  'amend the constitution',
+  'sunset advisory',
+  'river authority',
+  'water district',
+  'utility district',
+  'appropriat',
+  'fiscal year',
+  'tax credit',
+  'bond issue',
+  'salary',
+  'compensation',
+  'task force',
+  'advisory commission',
+  'postsecondary',
+  'catastrophic leave',
+  'recommendations report',
+  'valley authority',
 ];
 
-// Congratulatory resolutions are actually great cards — "Bear Bottom BBQ Bash"
-// Keep them but only if they score high enough (MIN_SCORE filters generic ones)
-const CONGRATS_SIGNALS = [
-  'congratulat', 'commend', 'recogniz', 'honor', 'proclaim',
-  'express appreciation', 'pay tribute', 'memory of', 'in memoriam',
-];
-
-// Minimum absurdity score — raises the bar, filters dry civic resolutions
-const MIN_SCORE = 20;
+// Commendations naming a specific person — almost always duds
+// Exception: if they also hit a GOLD_TOPIC (e.g. "Bear Bottom BBQ Bash")
+const PERSON_COMMENDATION = /\b(congratulat|commend|recogniz|honor|proclaim|in memoriam|memory of|pay tribute|express appreciation)\b.*\b[A-Z][a-z]+ [A-Z][a-z]+\b/i;
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -99,47 +152,71 @@ async function api(op, params = {}) {
   return json;
 }
 
-function scoreAbsurdity(title) {
+function normalizeTitle(title) {
+  return title
+    .replace(/^A bill for an act\s+/i, '')
+    .replace(/^An act\s+/i, '')
+    .replace(/\.\s*\(Formerly.*?\)\s*/i, '')
+    .replace(/\.\s*Effective date:.*$/i, '')
+    .trim();
+}
+
+function scoreAbsurdity(rawTitle) {
+  const title = normalizeTitle(rawTitle);
   const t = title.toLowerCase();
   let score = 0;
 
-  // Resolutions naming a specific person are gold ("Eddie Stovall, congratulated")
-  if (CONGRATS_SIGNALS.some(s => t.includes(s))) score += 15;
+  // Hard kill check first
+  if (HARD_KILL.some(s => t.includes(s))) return -999;
 
-  // Specific animal = almost always a weird niche law
-  if (ANIMAL_WORDS.some(w => t.includes(w))) score += 20;
+  // Person commendation — penalize heavily unless a gold topic saves it
+  const isPersonCommendation = PERSON_COMMENDATION.test(title);
+  const hasGoldTopic = GOLD_TOPICS.some(w => t.includes(w));
+  const hasGoodTopic = GOOD_TOPICS.some(w => t.includes(w));
 
-  // Hyper-specific topic
-  if (ABSURD_TOPICS.some(w => t.includes(w))) score += 25;
+  if (isPersonCommendation && !hasGoldTopic) return -999;
 
-  // Very short titles tend to be weirdly specific ("Bingo; age requirement amended")
+  // Gold topics — these are the money shots
+  if (hasGoldTopic) score += 40;
+
+  // Good topics — solid but not guaranteed
+  if (hasGoodTopic) score += 20;
+
+  // Short titles tend to be weirdly specific
   if (title.length < 60) score += 10;
+  if (title.length < 40) score += 10; // extra for very short
 
-  // Titles with semicolons are often "Thing; weird specific thing about thing"
-  if (title.includes(';')) score += 5;
+  // Semicolons = "Thing; weird specific thing about thing"
+  if (title.includes(';')) score += 8;
 
-  // Titles mentioning a specific named person or place (proper noun pattern)
-  if (/\b[A-Z][a-z]+ [A-Z][a-z]+,/.test(title)) score += 20; // "Eddie Stovall,"
+  // Named event/festival (Bear Bottom BBQ Bash, Amite Oyster Festival)
+  if (/\b(festival|bash|cook-off|cook off|jamboree|roundup|round-up)\b/i.test(title)) score += 15;
+
+  // State symbol designations are always gold
+  if (/\bstate (dog|cat|horse|bird|fish|insect|reptile|amphibian|marsupial|fossil|mushroom|dirt|soil|grass|microbe|crustacean|cookie|bat)\b/i.test(title)) score += 30;
 
   return score;
 }
 
-function isBoring(bill) {
-  const t = bill.title.toLowerCase();
-  if (SKIP_PREFIXES.some(p => bill.number.startsWith(p))) {
-    // Only keep resolutions if they're congratulatory (those are funny)
-    return !CONGRATS_SIGNALS.some(s => t.includes(s));
-  }
-  return SKIP_SIGNALS.some(s => t.includes(s));
+function getCategory(title) {
+  const t = normalizeTitle(title).toLowerCase();
+  const animalWords = ['dog','cat','horse','chicken','pig','cow','deer','turkey','duck',
+    'goose','bear','wolf','snake','frog','fish','shrimp','oyster','crab','lobster',
+    'bee','firefly','salamander','ferret','bison','elk','moose','raccoon','opossum',
+    'armadillo','alligator','iguana','llama','alpaca','emu','ostrich','bat',
+    'catfish','crawfish','crawdad','mussel','clam','scallop','walleye','bass','trout'];
+  if (animalWords.some(w => t.includes(w))) return 'animals';
+  if (['pickle','margarine','horsemeat','roadkill','moonshine','bbq','barbecue',
+       'cook-off','shrimp','oyster','crawfish','funnel cake','cotton candy','corn dog',
+       'lemonade','cannabis','marijuana','hemp','microbrewery','craft beer'].some(w => t.includes(w))) return 'food';
+  if (['fortune tell','psychic','nudity','topless','sagging','adultery','fornication',
+       'blasphemy','profanity','dueling','happy hour','open container','public intoxication',
+       'loneliness'].some(w => t.includes(w))) return 'morals';
+  return 'local';
 }
 
-function getCategory(title) {
-  const t = title.toLowerCase();
-  if (ANIMAL_WORDS.some(w => t.includes(w))) return 'animals';
-  if (['pickle','bingo','pinball','food','hot dog','ice cream','donut','lemonade','roadkill','cotton candy'].some(w => t.includes(w))) return 'food';
-  if (CONGRATS_SIGNALS.some(w => t.includes(w))) return 'morals';
-  if (['fortune','psychic','tattoo','tanning','massage','wrestling','tossing','roping','rodeo','nudity','sagging','karaoke'].some(w => t.includes(w))) return 'morals';
-  return 'local';
+function slugify(str) {
+  return str.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
 
 async function enrichBill(billId) {
@@ -148,32 +225,26 @@ async function enrichBill(billId) {
     const result = await api('getBill', { id: billId });
     const bill = result?.bill;
     if (!bill) return {};
-
     const sponsor = bill.sponsors?.[0];
     const sponsorName = sponsor ? `${sponsor.role} ${sponsor.name}` : null;
-
     const enrolledText = bill.texts?.find(t => t.type_id === 5)
       || bill.texts?.find(t => t.type_id === 1);
     const officialUrl = enrolledText?.state_link || bill.url;
-
     return { sponsorName, officialUrl };
   } catch {
     return {};
   }
 }
 
-function slugify(str) {
-  return str.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-}
-
 async function getBillsForState(state) {
   const datasets = await api('getDatasetList', { state });
   const sessions = (datasets?.datasetlist || [])
-    .filter(s => !s.special) // prefer regular sessions
+    .filter(s => !s.special)
     .slice(0, SESSIONS_TO_CHECK);
 
-  // Fall back to special sessions if no regular ones found
-  const toCheck = sessions.length ? sessions : (datasets?.datasetlist || []).slice(0, SESSIONS_TO_CHECK);
+  const toCheck = sessions.length
+    ? sessions
+    : (datasets?.datasetlist || []).slice(0, SESSIONS_TO_CHECK);
 
   const candidates = [];
 
@@ -184,37 +255,28 @@ async function getBillsForState(state) {
 
     for (const bill of bills) {
       if (bill.status !== STATUS_ENACTED) continue;
-      if (isBoring(bill)) continue;
-
       const score = scoreAbsurdity(bill.title);
       if (score < MIN_SCORE) continue;
-
-      candidates.push({
-        score,
-        bill,
-        session,
-      });
+      candidates.push({ score, bill, session });
     }
   }
 
-  // Sort by absurdity score, take top N
   candidates.sort((a, b) => b.score - a.score);
   return candidates.slice(0, BILLS_PER_STATE);
 }
 
 async function main() {
-  console.log('⚖️  Mission Mischief — Enacted Laws Scraper');
-  console.log(`States: ${ALL_STATES.length} | Target: ${BILLS_PER_STATE} per state`);
+  console.log('⚖️  Mission Mischief — Enacted Laws Scraper (tight scorer)');
+  console.log(`States: ${ALL_STATES.length} | Target: ${BILLS_PER_STATE} per state | Min score: ${MIN_SCORE}`);
   console.log('---');
 
   let existing = [];
   if (existsSync(OUT)) {
     existing = JSON.parse(readFileSync(OUT, 'utf8'));
-    console.log(`Resuming — ${existing.length} existing records`);
+    console.log(`Found ${existing.length} existing records — replacing all with fresh run`);
   }
 
-  const existingIds = new Set(existing.map(r => r.id));
-  const results = [...existing];
+  const results = [];
   let checkpoint = 0;
 
   for (const state of ALL_STATES) {
@@ -223,23 +285,25 @@ async function main() {
       const hits = await getBillsForState(state);
 
       const newHits = await Promise.all(
-        hits.map(async ({ bill, session }) => {
+        hits.map(async ({ bill, session, score }) => {
           const { sponsorName, officialUrl } = await enrichBill(bill.bill_id);
+          const normalizedTitle = normalizeTitle(bill.title);
           return {
             id: `law_${state.toLowerCase()}_${bill.bill_id}`,
             keyword: bill.number,
             state,
-            title: bill.title,
-            description: bill.title,
+            title: normalizedTitle,
+            description: normalizedTitle,
             year: session.year_start?.toString() || '',
             citation: `${state} ${bill.number}, ${session.session_title}`,
-            url: officialUrl || bill.url,   // official state legislature URL
-            legiscanUrl: bill.url,           // legiscan as readable fallback
+            url: officialUrl || bill.url,
+            legiscanUrl: bill.url,
             sponsor: sponsorName || null,
-            category: getCategory(bill.title),
-            slug: slugify(bill.title).slice(0, 60),
+            category: getCategory(normalizedTitle),
+            slug: slugify(normalizedTitle).slice(0, 60),
             billNumber: bill.number,
             sessionTitle: session.session_title,
+            absurdityScore: score,
             cardTitle: '',
             cardText: '',
             hashtag: '',
@@ -248,10 +312,8 @@ async function main() {
         })
       );
 
-      const filtered = newHits.filter(h => !existingIds.has(h.id));
-      filtered.forEach(h => existingIds.add(h.id));
-      results.push(...filtered);
-      process.stdout.write(`${filtered.length} new\n`);
+      results.push(...newHits);
+      process.stdout.write(`${newHits.length} hits (top score: ${hits[0]?.score ?? 0})\n`);
     } catch (err) {
       process.stdout.write(`⚠ ${err.message}\n`);
     }
